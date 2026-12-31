@@ -1,0 +1,37 @@
+name: Check TableCheck Availability
+
+on:
+  workflow_dispatch: # 手動ボタンで実行できるようにする
+  schedule:
+    - cron: '0 0 * * *' # おまけ：毎日朝9時(JST)にも自動更新（不要ならこの2行を削除）
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install chromium
+
+      - name: Run availability check
+        run: python check.py
+
+      - name: Commit and push results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add results.json
+          git diff --staged --quiet || git commit -m "Update results.json"
+          git push
