@@ -153,6 +153,36 @@
     }
   </style>
 </head>
+
+
+  <!-- </body> の直前あたりに追加 -->
+<div id="autoResults" style="margin-top:20px;"></div>
+<script>
+  async function loadResults() {
+    const box = document.getElementById("autoResults");
+    try {
+      const res = await fetch("results.json?t=" + Date.now());
+      if (!res.ok) return;
+      const data = await res.json();
+      let html = `<div style="font-size:0.8rem;color:#65676b;margin-bottom:8px;">最終チェック: ${data.updated_at}</div>`;
+      data.shops.forEach(shop => {
+        html += `<div style="background:#fff;border:1px solid #e4e6eb;border-radius:12px;padding:12px;margin-bottom:10px;">`;
+        html += `<div style="font-weight:700;margin-bottom:6px;">${shop.name}</div>`;
+        data.dates.forEach(d => {
+          const times = shop.days[d];
+          let badge = `<span style="color:#888;">満席 / なし</span>`;
+          if (times === null) badge = `<span style="color:#c00;">取得エラー</span>`;
+          else if (times.length > 0) badge = `<span style="color:#0066cc;font-weight:700;">空きあり: ${times.join(", ")}</span>`;
+          html += `<div style="font-size:0.85rem;margin-top:2px;">${d} ： ${badge}</div>`;
+        });
+        html += `</div>`;
+      });
+      box.innerHTML = html;
+    } catch (e) {}
+  }
+  loadResults();
+</script>
+
 <body>
   <div class="container">
     <h1>ペアランチ 空き状況チェッカー</h1>
