@@ -1,30 +1,25 @@
 import asyncio
 import datetime
 import json
+from pathlib import Path
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 from playwright.async_api import async_playwright
 
-# ▼ 巡回する店舗リスト（ここに追加・編集）
-SHOPS = [
-    {
-        "name": "メズム東京 シェフズ・シアター",
-        "url": "https://www.tablecheck.com/ja/mesm-tokyo-chefstheatre/reserve/landing?menu_items=6a69bafe5c2937d4212c45b7"
-    },
-    {
-        "name": "メトロポリタン 花むさし 旬香",
-        "url": "https://www.tablecheck.com/shops/metropolitan-hanamusashi-shunka/reserve?menu_lists=6affc2175399aae3d7903da2"
-    },
-]
-
-# 調べる日数（今日から先の土日を何日分調べるか）
-CHECK_WEEKENDS_COUNT = 4
+CHECK_WEEKENDS_COUNT = 4  # 今日から先の土日を何日分調べるか
 NUM_PEOPLE = "2"
+
+def load_shops():
+    path = Path("shops.json")
+    if not path.exists():
+        return []
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
 
 def get_upcoming_weekends(count=4):
     dates = []
     d = datetime.date.today() + datetime.timedelta(days=1)
     while len(dates) < count:
-        if d.weekday() >= 5:  # 5=土, 6=日
+        if d.weekday() >= 5:
             dates.append(d.strftime("%Y-%m-%d"))
         d += datetime.timedelta(days=1)
     return dates
@@ -32,8 +27,9 @@ def get_upcoming_weekends(count=4):
 def add_params(url, date_str, people):
     parsed = urlparse(url)
     params = parse_qs(parsed.query)
-    params["start_date"] = [date_str]
-    params["num_people"] = [people]
+    if "tablecheck.com" in parsed.netloc:
+        params["start_date"] = [date_str]
+        params["num_people"] = [people]
     return urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
 
 async def pass_landing(page):
@@ -69,10 +65,10 @@ async def extract_times(page):
     }
     """
     times = await page.evaluate(js)
-    # ランチ帯（10:00〜15:59）に絞る
     return [t for t in times if 10 <= int(t.split(":")[0]) < 16]
 
 async def main():
+    shops = load_shops()
     dates = get_upcoming_weekends(CHECK_WEEKENDS_COUNT)
     results = []
 
@@ -81,10 +77,20 @@ async def main():
         context = await browser.new_context(locale="ja-JP", viewport={"width": 1280, "height": 900})
         page = await context.new_page()
 
-        for shop in SHOPS:
-            shop_result = {"name": shop["name"], "url": shop["url"], "days": {}}
+        for shop in shops:
+            name = shop.get("name", "名称未設定")
+            raw_url = shop.get("url", "")
+            shop_result = {"name": name, "url": raw_url, "days": {}}
+
+            # TableCheck以外は現状リンク確認用としてスキップ（必要なら後で拡張可能）
+            if "tablecheck.com" not in raw_url:
+                for d_str in dates:
+                    shop_result["days"][d_str] = "unsupported"
+                results.append(shop_result)
+                continue
+
             for d_str in dates:
-                url = add_params(shop["url"], d_str, NUM_PEOPLE)
+                url = add_params(raw_url, d_str, NUM_PEOPLE)
                 try:
                     await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     await page.wait_for_timeout(3000)
@@ -93,7 +99,7 @@ async def main():
                     times = await extract_times(page)
                     shop_result["days"][d_str] = times if times else []
                 except Exception:
-                    shop_result["days"][d_str] = None  # エラー時
+                    shop_result["days"][d_str] = None
                 await page.wait_for_timeout(1500)
             results.append(shop_result)
 
