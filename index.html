@@ -18,8 +18,8 @@
     .btn-primary:disabled { background:#99bfe6; }
     .btn-sub { background:#e9eef5; color:var(--text); font-size:.82rem; padding:7px 12px; }
     .btn-danger { background:#fdecea; color:#c00; font-size:.78rem; padding:5px 10px; }
-    input[type="text"], input[type="url"], input[type="password"] {
-      width:100%; padding:9px 10px; border:1px solid var(--border); border-radius:8px; font-size:.92rem; margin-bottom:8px;
+    input[type="text"], input[type="url"], input[type="password"], textarea {
+      width:100%; padding:9px 10px; border:1px solid var(--border); border-radius:8px; font-size:.92rem; margin-bottom:8px; font-family:inherit;
     }
     .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
     .msg { font-size:.82rem; margin-top:8px; color:var(--sub); }
@@ -33,6 +33,7 @@
     .badge-err { color:var(--err); }
     details summary { font-size:.88rem; font-weight:700; cursor:pointer; color:var(--sub); }
     a.open-link { color:var(--primary); text-decoration:none; font-size:.8rem; font-weight:700; }
+    code { background:#f0f2f5; padding:1px 4px; border-radius:4px; font-size:.8rem; }
   </style>
 </head>
 <body>
@@ -52,14 +53,19 @@
   <!-- 空き状況一覧 -->
   <div id="resultsBox"></div>
 
-  <!-- 店舗リスト追加・編集 -->
+  <!-- 店舗リスト一括追加・編集 -->
   <div class="card">
     <details>
-      <summary>＋ 店舗URLの追加・管理</summary>
+      <summary>＋ 店舗URLの一括追加・管理</summary>
       <div style="margin-top:12px;">
-        <input type="text" id="newName" placeholder="店舗名（例: ホテル〇〇 レストラン△△）">
-        <input type="url" id="newUrl" placeholder="予約ページURL（https://...）">
-        <button id="addShopBtn" class="btn-primary">店舗を追加してGitHubに保存</button>
+        <div class="msg" style="margin:0 0 6px;">
+          1行に1店舗ずつ貼り付けてください。<br>
+          形式：<code>店舗名,URL</code>（または <code>URL</code> だけでも可・キーワード指定は <code>店舗名,URL,キーワード</code>）
+        </div>
+        <textarea id="bulkInput" rows="5" placeholder="メズム東京,https://www.tablecheck.com/...
+メトロポリタン 旬香,https://www.tablecheck.com/...,ペアランチ
+https://www.tablecheck.com/..."></textarea>
+        <button id="addBulkBtn" class="btn-primary">まとめて追加してGitHubに保存</button>
         <div id="shopMsg" class="msg"></div>
         <div id="shopManageList" style="margin-top:12px;"></div>
       </div>
@@ -132,6 +138,7 @@
           const v = shop.days[d];
           let badge = `<span class="badge-ng">満席 / なし</span>`;
           if (v === "unsupported") badge = `<span class="badge-ng">手動確認サイト</span>`;
+          else if (v === "plan_not_found") badge = `<span class="badge-err">対象プラン未検出</span>`;
           else if (v === null) badge = `<span class="badge-err">取得エラー</span>`;
           else if (Array.isArray(v) && v.length > 0) badge = `<span class="badge-ok">空きあり: ${v.join(", ")}</span>`;
           return `<div class="day-row"><span>${d}</span>${badge}</div>`;
@@ -193,19 +200,17 @@
 
   async function loadShops() {
     const listEl = document.getElementById("shopManageList");
-    const repo = getRepo();
     try {
       const res = await fetch("shops.json?t=" + Date.now());
       if (res.ok) currentShops = await res.json();
     } catch {}
-    // 削除ボタン用リスト描画
     listEl.innerHTML = currentShops.map((s, i) => `
       <div class="shop-item">
         <div class="row" style="justify-content:space-between;">
           <div class="shop-name" style="margin:0;">${s.name}</div>
           <button class="btn-danger" data-del="${i}">削除</button>
         </div>
-        <div class="shop-url">${s.url}</div>
+        <div class="shop-url">${s.url}${s.keyword ? `（キーワード: ${s.keyword}）` : ""}</div>
       </div>`).join("");
 
     listEl.querySelectorAll("[data-del]").forEach(btn => {
@@ -228,7 +233,6 @@
     }
     msg.textContent = "GitHubに保存中...";
     try {
-      // 既存ファイルのshaを取得
       const getRes = await fetch(`https://api.github.com/repos/${repo}/contents/shops.json`, {
         headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json" }
       });
@@ -261,17 +265,49 @@
     }
   }
 
-  document.getElementById("addShopBtn").addEventListener("click", async () => {
-    const name = document.getElementById("newName").value.trim();
-    const url = document.getElementById("newUrl").value.trim();
-    if (!name || !url) {
-      document.getElementById("shopMsg").textContent = "店舗名とURLの両方を入力してください。";
+  document.getElementById("addBulkBtn").addEventListener("click", async () => {
+    const raw = document.getElementById("bulkInput").value.trim();
+    const msg = document.getElementById("shopMsg");
+    if (!raw) {
+      msg.textContent = "店舗名とURLを1行以上入力してください。";
       return;
     }
-    currentShops.push({ name, url });
+
+    const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    let added = 0;
+
+    lines.forEach(line => {
+      // URLだけ貼られた場合
+      if (line.startsWith("http")) {
+        let autoName = "店舗";
+        try {
+          const u = new URL(line);
+          const slug = u.pathname.split("/").filter(Boolean)[1] || u.hostname;
+          autoName = slug;
+        } catch {}
+        currentShops.push({ name: autoName, url: line });
+        added++;
+        return;
+      }
+
+      // カンマ区切り（店舗名,URL または 店舗名,URL,キーワード）
+      const parts = line.split(",").map(p => p.trim());
+      if (parts.length >= 2 && parts[1].startsWith("http")) {
+        const item = { name: parts[0], url: parts[1] };
+        if (parts[2]) item.keyword = parts[2];
+        currentShops.push(item);
+        added++;
+      }
+    });
+
+    if (added === 0) {
+      msg.textContent = "有効なURLが見つかりませんでした。「店舗名,https://...」の形式で入力してください。";
+      return;
+    }
+
     await saveShopsToGitHub();
-    document.getElementById("newName").value = "";
-    document.getElementById("newUrl").value = "";
+    document.getElementById("bulkInput").value = "";
+    msg.textContent = `✓ ${added}店舗をまとめて保存しました！`;
   });
 
   loadResults();
